@@ -1,0 +1,248 @@
+/// Writes ISO 20022 messages. The order of the elements is fixed by the official schemas.
+namespace sepa
+
+/// The message versions that German banks accept since November 2026.
+priv const TRANSFER_VERSION: str = "pain.001.001.09"
+priv const DEBIT_VERSION: str = "pain.008.001.08"
+
+/// Writes the file with the transfers (`pain.001`), or says what is wrong with it.
+pub fn TransferFile.to_xml(f: TransferFile) -> str fails { Invalid } {
+    check_transfers(f)?
+    let x = Xml.start(TRANSFER_VERSION)
+    x.open("CstmrCdtTrfInitn")
+    let total = sum([t.cents for t in f.transfers])
+    x.header(f.id, f.created, f.from, f.transfers.len(), total)
+    x.open("PmtInf")
+    x.group(part_id(f.id, 1), "TRF", f.batch, f.transfers.len(), total)
+    x.open("PmtTpInf")
+    x.code("SvcLvl", "SEPA")
+    if f.instant { x.code("LclInstrm", "INST") }
+    x.close("PmtTpInf")
+    x.open("ReqdExctnDt")
+    x.leaf("Dt", std.time.format_date(f.date))
+    x.close("ReqdExctnDt")
+    x.party("Dbtr", f.from)
+    x.account("DbtrAcct", f.from)
+    x.bank("DbtrAgt", f.from)
+    x.leaf("ChrgBr", "SLEV")
+    for t in f.transfers {
+        x.open("CdtTrfTxInf")
+        x.payment_id(t.id)
+        x.open("Amt")
+        x.amount(t.cents)
+        x.close("Amt")
+        // Without a BIC the bank finds it by the IBAN.
+        if !t.to.bic.is_empty() { x.bank("CdtrAgt", t.to) }
+        x.party("Cdtr", t.to)
+        x.account("CdtrAcct", t.to)
+        if !t.reference.is_empty() { x.reference(compact(t.reference)) } else { x.text(t.text) }
+        x.close("CdtTrfTxInf")
+    }
+    x.close("PmtInf")
+    x.close("CstmrCdtTrfInitn")
+    (move x).finish()
+}
+
+/// Writes the file with the direct debits (`pain.008`), or says what is wrong with it.
+pub fn DebitFile.to_xml(f: DebitFile) -> str fails { Invalid } {
+    check_debits(f)?
+    let x = Xml.start(DEBIT_VERSION)
+    x.open("CstmrDrctDbtInitn")
+    x.header(f.id, f.created, f.to, f.debits.len(), sum([d.cents for d in f.debits]))
+    let part: u64 = 0
+    // The sequence is stated once per group.
+    for sequence in [Sequence.First, Sequence.Recurring, Sequence.Final, Sequence.OneOff] {
+        let amounts = [d.cents for d in f.debits if d.sequence == sequence]
+        if amounts.is_empty() { continue }
+        part += 1
+        x.open("PmtInf")
+        x.group(part_id(f.id, part), "DD", f.batch, amounts.len(), sum(amounts))
+        x.open("PmtTpInf")
+        x.code("SvcLvl", "SEPA")
+        x.code("LclInstrm", if f.scheme is .Core { "CORE" } else { "B2B" })
+        x.leaf("SeqTp", match sequence { .First => "FRST", .Recurring => "RCUR", .Final => "FNAL", .OneOff => "OOFF" })
+        x.close("PmtTpInf")
+        x.leaf("ReqdColltnDt", std.time.format_date(f.date))
+        x.party("Cdtr", f.to)
+        x.account("CdtrAcct", f.to)
+        x.bank("CdtrAgt", f.to)
+        x.leaf("ChrgBr", "SLEV")
+        x.creditor(compact(f.creditor_id))
+        for d in f.debits { if d.sequence == sequence { x.debit(d) } }
+        x.close("PmtInf")
+    }
+    x.close("CstmrDrctDbtInitn")
+    (move x).finish()
+}
+
+priv fn sum(cents: Vec<u64>) -> u64 {
+    let total: u64 = 0
+    for c in cents { total += c }
+    total
+}
+
+/// Groups need a number of their own.
+priv fn part_id(id: str, part: u64) -> str {
+    let end = "-$part"
+    "${id[0..std.num.min(id.len(), 35 - end.len())]}$end"
+}
+
+priv struct Xml {
+    out: str
+    depth: u64
+}
+
+fn Xml.start(version: str) -> Xml {
+    Xml { out: "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:$version\">\n", depth: 1 }
+}
+
+fn Xml.finish(move x: Xml) -> str { "${x.out}</Document>\n" }
+
+fn Xml.indent(mut x: Xml) { for _ in 0..x.depth { x.out.push("  ") } }
+
+fn Xml.open(mut x: Xml, name: str) {
+    x.indent()
+    x.out.push("<$name>\n")
+    x.depth += 1
+}
+
+fn Xml.close(mut x: Xml, name: str) {
+    x.depth -= 1
+    x.indent()
+    x.out.push("</$name>\n")
+}
+
+/// `clean_text` leaves nothing that XML would have to escape.
+fn Xml.leaf(mut x: Xml, name: str, value: str) {
+    x.indent()
+    x.out.push("<$name>${clean_text(value)}</$name>\n")
+}
+
+fn Xml.optional(mut x: Xml, name: str, value: str) { if !clean_text(value).is_empty() { x.leaf(name, value) } }
+
+fn Xml.code(mut x: Xml, name: str, code: str) {
+    x.open(name)
+    x.leaf("Cd", code)
+    x.close(name)
+}
+
+fn Xml.header(mut x: Xml, id: str, created: std.time.DateTime, owner: Party, count: u64, total: u64) {
+    x.open("GrpHdr")
+    x.leaf("MsgId", id)
+    x.leaf("CreDtTm", std.time.format_civil(created, "%FT%T"))
+    x.leaf("NbOfTxs", "$count")
+    x.leaf("CtrlSum", cents_text(total))
+    x.open("InitgPty")
+    x.leaf("Nm", owner.name)
+    x.close("InitgPty")
+    x.close("GrpHdr")
+}
+
+fn Xml.group(mut x: Xml, id: str, method: str, batch: bool, count: u64, total: u64) {
+    x.leaf("PmtInfId", id)
+    x.leaf("PmtMtd", method)
+    x.leaf("BtchBookg", "$batch")
+    x.leaf("NbOfTxs", "$count")
+    x.leaf("CtrlSum", cents_text(total))
+}
+
+fn Xml.party(mut x: Xml, name: str, p: Party) {
+    x.open(name)
+    x.leaf("Nm", p.name)
+    if p.address is .Some(a) {
+        x.open("PstlAdr")
+        x.optional("StrtNm", a.street)
+        x.optional("BldgNb", a.building)
+        x.optional("PstCd", a.postal_code)
+        x.leaf("TwnNm", a.town)
+        x.leaf("Ctry", compact(a.country))
+        x.close("PstlAdr")
+    }
+    x.close(name)
+}
+
+fn Xml.account(mut x: Xml, name: str, p: Party) {
+    x.open(name)
+    x.open("Id")
+    x.leaf("IBAN", compact(p.iban))
+    x.close("Id")
+    x.close(name)
+}
+
+fn Xml.bank(mut x: Xml, name: str, p: Party) {
+    x.open(name)
+    x.open("FinInstnId")
+    if p.bic.is_empty() {
+        x.open("Othr")
+        x.leaf("Id", "NOTPROVIDED")
+        x.close("Othr")
+    } else {
+        x.leaf("BICFI", compact(p.bic))
+    }
+    x.close("FinInstnId")
+    x.close(name)
+}
+
+fn Xml.payment_id(mut x: Xml, id: str) {
+    x.open("PmtId")
+    x.leaf("EndToEndId", if id.is_empty() { "NOTPROVIDED" } else { id.clone() })
+    x.close("PmtId")
+}
+
+fn Xml.amount(mut x: Xml, cents: u64) {
+    x.indent()
+    x.out.push("<InstdAmt Ccy=\"EUR\">${cents_text(cents)}</InstdAmt>\n")
+}
+
+fn Xml.text(mut x: Xml, text: str) {
+    if clean_text(text).is_empty() { return }
+    x.open("RmtInf")
+    x.leaf("Ustrd", text)
+    x.close("RmtInf")
+}
+
+fn Xml.reference(mut x: Xml, reference: str) {
+    x.open("RmtInf")
+    x.open("Strd")
+    x.open("CdtrRefInf")
+    x.open("Tp")
+    x.code("CdOrPrtry", "SCOR")
+    x.leaf("Issr", "ISO")
+    x.close("Tp")
+    x.leaf("Ref", reference)
+    x.close("CdtrRefInf")
+    x.close("Strd")
+    x.close("RmtInf")
+}
+
+fn Xml.creditor(mut x: Xml, id: str) {
+    x.open("CdtrSchmeId")
+    x.open("Id")
+    x.open("PrvtId")
+    x.open("Othr")
+    x.leaf("Id", id)
+    x.open("SchmeNm")
+    x.leaf("Prtry", "SEPA")
+    x.close("SchmeNm")
+    x.close("Othr")
+    x.close("PrvtId")
+    x.close("Id")
+    x.close("CdtrSchmeId")
+}
+
+fn Xml.debit(mut x: Xml, d: Debit) {
+    x.open("DrctDbtTxInf")
+    x.payment_id(d.id)
+    x.amount(d.cents)
+    x.open("DrctDbtTx")
+    x.open("MndtRltdInf")
+    x.leaf("MndtId", d.mandate)
+    x.leaf("DtOfSgntr", std.time.format_date(d.signed))
+    x.close("MndtRltdInf")
+    x.close("DrctDbtTx")
+    x.bank("DbtrAgt", d.from)
+    x.party("Dbtr", d.from)
+    x.account("DbtrAcct", d.from)
+    x.text(d.text)
+    x.close("DrctDbtTxInf")
+}

@@ -1,0 +1,114 @@
+/// Finds everything that a bank would refuse, before a file is written.
+namespace sepa
+
+/// `place` is empty for the file as a whole, or says for example `payment 3 (Ann Lee)`.
+@derive(Eq, Show)
+pub struct Problem {
+    pub place: str
+    pub message: str
+}
+
+/// The file cannot be written.
+@derive(Eq, Show)
+pub struct Invalid {
+    pub problems: Vec<Problem>
+}
+
+/// One line per problem.
+pub fn Invalid.to_text(i: Invalid) -> str {
+    std.text.join([if p.place.is_empty() { p.message.clone() } else { "${p.place}: ${p.message}" } for p in i.problems], "\n")
+}
+
+/// The highest amount of one payment, 999 999 999.99 euros.
+priv const MAX_CENTS: u64 = 99_999_999_999
+
+priv struct Checker {
+    place: str
+    problems: Vec<Problem>
+}
+
+fn Checker.no(mut c: Checker, move message: str) { c.problems.push(Problem { place: c.place.clone(), message }) }
+
+fn Checker.done(move c: Checker) fails { Invalid } { if !c.problems.is_empty() { fail Invalid { problems: c.problems.clone() } } }
+
+fn Checker.party(mut c: Checker, p: Party) {
+    c.name(p.name)
+    if (try parse_iban(p.iban)) is .Err(e) { c.no(e.message.clone()) }
+    if !p.bic.is_empty() && !is_bic(compact(p.bic)) { c.no("${p.bic} is no BIC") }
+    if p.address is .Some(a) {
+        let country = compact(a.country)
+        if country.len() != 2 || !only(country, { b => is_letter(b) }) { c.no("the country of the address needs two letters") }
+        if clean_text(a.town).is_empty() { c.no("the address has no town") }
+        c.length("the street", a.street, 70)
+        c.length("the building number", a.building, 16)
+        c.length("the postal code", a.postal_code, 16)
+        c.length("the town", a.town, 35)
+    }
+}
+
+fn Checker.name(mut c: Checker, name: str) {
+    if clean_text(name).is_empty() { c.no("the name is missing") }
+    c.length("the name", name, 70)
+}
+
+fn Checker.length(mut c: Checker, what: str, text: str, most: u64) {
+    let length = clean_text(text).len()
+    if length > most { c.no("$what has $length characters, but only $most are allowed") }
+}
+
+/// Numbers that computers compare. Banks refuse a slash at the ends and two in a row.
+fn Checker.id(mut c: Checker, what: str, id: str) {
+    if id.len() > 35 { c.no("$what has ${id.len()} characters, but only 35 are allowed") }
+    if clean_text(id) != id { c.no("$what contains characters that are not allowed") }
+    if std.text.starts_with(id, "/") || std.text.ends_with(id, "/") || std.text.contains(id, "//") { c.no("$what has a slash where it is not allowed") }
+}
+
+fn Checker.payment(mut c: Checker, cents: u64, text: str, id: str) {
+    if cents == 0 { c.no("the amount is zero") }
+    if cents > MAX_CENTS { c.no("the amount is too high") }
+    c.length("the text", text, 140)
+    c.id("the payment number", id)
+}
+
+fn Checker.file(mut c: Checker, id: str, owner: Party, payments: u64) {
+    if id.is_empty() { c.no("the file needs a number") }
+    c.id("the file number", id)
+    if payments == 0 { c.no("there are no payments") }
+    c.place = "your account"
+    c.party(owner)
+    c.place = ""
+}
+
+priv fn check_transfers(f: TransferFile) fails { Invalid } {
+    let c = Checker { place: "", problems: [] }
+    c.file(f.id, f.from, f.transfers.len())
+    let number: u64 = 0
+    for t in f.transfers {
+        number += 1
+        c.place = "payment $number (${t.to.name})"
+        c.party(t.to)
+        c.payment(t.cents, t.text, t.id)
+        if !t.reference.is_empty() {
+            if !is_reference(compact(t.reference)) { c.no("${t.reference} is no valid creditor reference") }
+            if !t.text.is_empty() { c.no("a payment has either a text or a reference") }
+        }
+    }
+    (move c).done()?
+}
+
+priv fn check_debits(f: DebitFile) fails { Invalid } {
+    let c = Checker { place: "", problems: [] }
+    c.file(f.id, f.to, f.debits.len())
+    if !is_creditor_id(compact(f.creditor_id)) { c.no("${f.creditor_id} is no valid creditor identifier") }
+    let number: u64 = 0
+    for d in f.debits {
+        number += 1
+        c.place = "payment $number (${d.from.name})"
+        c.party(d.from)
+        c.payment(d.cents, d.text, d.id)
+        if d.mandate.is_empty() { c.no("the mandate number is missing") }
+        c.id("the mandate number", d.mandate)
+        if d.signed > f.date { c.no("the mandate was signed after the money is due") }
+    }
+    (move c).done()?
+}

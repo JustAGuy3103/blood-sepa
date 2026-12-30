@@ -1,0 +1,11 @@
+/// The `sepa` command-line program.
+Package {
+    name: "sepa_cli"
+    version: "0.1.0"
+    entry: "sepa_cli.main"
+    caps: [.Env, .Fs, .Clock, .Stdio]
+    deps: [
+        Dep { name: "csv", source: .Blood }
+        Dep { name: "sepa", source: .Path { path: "../lib" } }
+    ]
+}

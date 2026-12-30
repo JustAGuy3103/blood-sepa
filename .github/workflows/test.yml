@@ -1,0 +1,51 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The Blood version comes from `toolchain` in workspace.blood, so it is set in one place.
+      - name: Install Blood
+        run: |
+          version=$(sed -n 's/.*toolchain: "\([0-9.]*\)".*/\1/p' workspace.blood)
+          test -n "$version"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/install.sh" \
+            "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Check
+        run: blood check
+
+      - name: Lint
+        run: blood lint
+
+      - name: Test
+        run: blood test
+
+      - name: Build
+        run: mkdir -p build && blood build sepa_cli.main -o build/sepa
+
+      - name: Check files against the official schemas
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy python3-lxml
+          mkdir "$RUNNER_TEMP/schemas"
+          for version in pain.001.001.09 pain.008.001.08; do
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/schemas/$version.xsd" \
+              "https://raw.githubusercontent.com/raphaelm/python-sepaxml/ff5e7bd066586ec2b6597ed0fc9e2173974d37b0/sepaxml/schemas/$version.xsd"
+          done
+          /usr/bin/python3 scripts/test-cli.py build/sepa "$RUNNER_TEMP/schemas"

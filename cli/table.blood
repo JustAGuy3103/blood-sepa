@@ -1,0 +1,65 @@
+/// Reads the table with the payments.
+namespace sepa_cli
+
+/// One line of the table, by column name.
+struct Row {
+    line: u64
+    cells: Vec<(str, str)>
+}
+
+/// Reads CSV with a header line. Commas and semicolons both work, because spreadsheets use either.
+priv fn read_table(file: [u8], columns: [str]) -> Vec<Row> fails { Problem } {
+    let first = std.text.from_utf8_lossy(file[0..std.bytes.find_byte(file, 0, file.len(), '\n')])
+    let options = csv.Options { delimiter: if std.text.contains(first, ";") { ';' } else { ',' } }
+    let cursor = csv.Cursor.new(csv.bom_len(file), 1)
+    let record = csv.OwnedRecord.new()
+    let header: Vec<str> = []
+    let rows: Vec<Row> = []
+    let line: u64 = 1
+    loop {
+        let step = cursor.next_record(file, options, mut record) catch { _ => fail Problem { message: "line $line of the table is damaged" } }
+        let .Some(row) = step else { break }
+        let cells = [std.text.from_utf8_lossy(record.field(i)).trim() for i in 0..record.len()]
+        let empty = std.text.join(cells, "").is_empty()
+        if header.is_empty() {
+            header = [std.text.ascii_lower_str(c) for c in cells]
+            for h in header { if !columns.to_vec().contains(h) { fail Problem { message: "unknown column \"$h\", the columns are ${std.text.join(columns.to_vec(), ", ")}" } } }
+        } else if !empty {
+            if cells.len() != header.len() { fail Problem { message: "line $line has ${cells.len()} columns, but the header has ${header.len()}" } }
+            rows.push(Row { line, cells: [(header[i].clone(), cells[i].clone()) for i in 0..cells.len()] })
+        }
+        line = row.line
+    }
+    rows
+}
+
+fn Row.get(r: Row, column: str) -> str {
+    for c in r.cells { if c.0 == column { return c.1.clone() } }
+    ""
+}
+
+fn Row.cents(r: Row) -> u64 fails { Problem } {
+    let text = r.get("amount")
+    let .Some(cents) = sepa.parse_cents(text) else { fail Problem { message: "line ${r.line}: \"$text\" is no amount, write for example 12.50" } }
+    cents
+}
+
+fn Row.date(r: Row, column: str) -> std.time.Date fails { Problem } {
+    parse_day(r.get(column)) catch { Problem { message } => fail Problem { message: "line ${r.line}, $column: $message" } }
+}
+
+fn Row.party(r: Row) -> sepa.Party { sepa.Party { name: r.get("name"), iban: r.get("iban"), bic: r.get("bic") } }
+
+fn Row.sequence(r: Row) -> sepa.Sequence fails { Problem } {
+    match std.text.ascii_lower_str(r.get("sequence")) {
+        "" | "recurring" => .Recurring,
+        "first" => .First,
+        "final" => .Final,
+        "once" => .OneOff,
+        other => fail Problem { message: "line ${r.line}: the sequence is first, recurring, final or once, not $other" },
+    }
+}
+
+priv fn parse_day(text: str) -> std.time.Date fails { Problem } {
+    std.time.parse_date(text) catch { std.Malformed { .. } => fail Problem { message: "\"$text\" is no date, write for example 2027-01-31" } }
+}

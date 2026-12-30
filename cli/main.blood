@@ -1,0 +1,133 @@
+/// `sepa check`, `sepa transfer` and `sepa debit`.
+namespace sepa_cli
+
+/// Check IBANs and write payment files for the bank. No money is moved: you upload the file to your
+/// bank and approve it there.
+@derive(cli.Command)
+@cli.Command(name: "sepa", version: "0.1.0", after_help: "Tables are CSV files with a header line.\n  transfer: name, iban, amount, text, reference, id, bic\n  debit:    name, iban, amount, text, mandate, signed, sequence, id, bic\nExit codes: 0 done, 1 an IBAN is wrong, 2 failed.")
+pub enum Args {
+    @cli.Command(help: "Check IBANs")
+    Check {
+        @cli.Command(positional: true, help: "IBANs, with or without blanks")
+        ibans: Vec<str>,
+    },
+    @cli.Command(help: "Write a file with transfers from your account")
+    Transfer {
+        @cli.Command(positional: true, help: "The table with the payments (.csv)")
+        table: str,
+        @cli.Command(help: "Your name")
+        name: str,
+        @cli.Command(help: "Your IBAN")
+        iban: str,
+        @cli.Command(help: "Your BIC, if your bank asks for it")
+        bic: str = "",
+        @cli.Command(help: "When the bank should do it, for example 2027-01-31. Today if left out")
+        date: str = "",
+        @cli.Command(help: "Instant payments, which arrive within seconds")
+        instant: bool,
+        @cli.Command(help: "The file to write (.xml)")
+        output: str,
+        @cli.Command(help: "Replace the output file if it exists")
+        force: bool,
+    },
+    @cli.Command(help: "Write a file with direct debits to your account")
+    Debit {
+        @cli.Command(positional: true, help: "The table with the payments (.csv)")
+        table: str,
+        @cli.Command(help: "Your name")
+        name: str,
+        @cli.Command(help: "Your IBAN")
+        iban: str,
+        @cli.Command(help: "Your BIC, if your bank asks for it")
+        bic: str = "",
+        @cli.Command(help: "Your creditor identifier")
+        creditor: str,
+        @cli.Command(help: "When the money is due, for example 2027-01-31")
+        date: str,
+        @cli.Command(help: "Business to business instead of core")
+        b2b: bool,
+        @cli.Command(help: "The file to write (.xml)")
+        output: str,
+        @cli.Command(help: "Replace the output file if it exists")
+        force: bool,
+    },
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    try {
+        match cli.parse<Args>(std.os.args())? {
+            .Check { ibans } => check(ibans)?,
+            .Transfer { table, name, iban, bic, date, instant, output, force } => {
+                let now = std.time.local(std.time.Timestamp { ns: std.time.wall_ns() })?
+                let rows = read_table(std.sys.Fs.read(table)?, ["name", "iban", "amount", "text", "reference", "id", "bic"])?
+                let file = sepa.TransferFile {
+                    id: file_id(now)
+                    created: now
+                    from: sepa.Party { name, iban, bic }
+                    date: if date.is_empty() { now.date } else { parse_day(date)? }
+                    instant
+                    transfers: [sepa.Transfer { to: r.party(), cents: r.cents()?, text: r.get("text"), reference: r.get("reference"), id: r.get("id") } for r in rows]
+                }
+                save(output, force, file.to_xml()?)?
+                report(file.transfers.len(), [t.cents for t in file.transfers], output)
+            },
+            .Debit { table, name, iban, bic, creditor, date, b2b, output, force } => {
+                let now = std.time.local(std.time.Timestamp { ns: std.time.wall_ns() })?
+                let rows = read_table(std.sys.Fs.read(table)?, ["name", "iban", "amount", "text", "mandate", "signed", "sequence", "id", "bic"])?
+                let file = sepa.DebitFile {
+                    id: file_id(now)
+                    created: now
+                    to: sepa.Party { name, iban, bic }
+                    creditor_id: creditor
+                    date: parse_day(date)?
+                    scheme: if b2b { .BusinessToBusiness } else { .Core }
+                    debits: [sepa.Debit { from: r.party(), cents: r.cents()?, text: r.get("text"), id: r.get("id"), mandate: r.get("mandate"), signed: r.date("signed")?, sequence: r.sequence()? } for r in rows]
+                }
+                save(output, force, file.to_xml()?)?
+                report(file.debits.len(), [d.cents for d in file.debits], output)
+            },
+        }
+    } catch {
+        Problem { message } => failed(message),
+        sepa.Invalid { problems } => failed(sepa.Invalid { problems: problems.clone() }.to_text()),
+        std.sys.IoError { path, kind } => failed("$path: ${std.sys.IoKind.message(kind)}"),
+        u => cli.report(u),
+    }
+}
+
+struct Problem { message: str }
+
+priv fn check(ibans: Vec<str>) -> u8 needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    if ibans.is_empty() { fail Problem { message: "no IBAN given" } }
+    let result: u8 = 0
+    for text in ibans {
+        match try sepa.parse_iban(text) {
+            .Ok(iban) => std.sys.Stdio.write_out("${sepa.format_iban(iban)}  ok\n")?,
+            .Err(e) => {
+                std.sys.Stdio.write_out("$text  ${e.message}\n")?
+                result = 1
+            },
+        }
+    }
+    result
+}
+
+/// Different for every file, as long as no two are written within the same second.
+priv fn file_id(now: std.time.DateTime) -> str { std.time.format_civil(now, "SEPA-%Y%m%d-%H%M%S") }
+
+priv fn save(output: str, force: bool, xml: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if !force && std.sys.Fs.exists(output)? { fail Problem { message: "$output exists already, use --force to replace it" } }
+    std.sys.write_text(output, xml)?
+}
+
+priv fn report(count: u64, cents: Vec<u64>, output: str) -> u8 needs { std.sys.Stdio } {
+    let total: u64 = 0
+    for c in cents { total += c }
+    std.sys.Stdio.eprintln("sepa: wrote $count payments with a total of ${sepa.cents_text(total)} EUR to $output")
+    0
+}
+
+priv fn failed(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("sepa: $message")
+    2
+}

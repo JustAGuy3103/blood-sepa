@@ -1,0 +1,120 @@
+/// What goes into a file for the bank. Texts and names may contain any characters, `clean_text` is
+/// applied to them.
+namespace sepa
+
+/// Somebody with an account.
+@derive(Eq, Show)
+pub struct Party {
+    pub name: str
+    pub iban: str
+    /// Only needed for accounts outside of the European Economic Area.
+    pub bic: str = ""
+    /// Only needed for accounts outside of the European Economic Area.
+    pub address: Option<Address> = .None
+}
+
+/// Banks no longer accept addresses as plain lines. Town and country are required.
+@derive(Eq, Show)
+pub struct Address {
+    pub street: str = ""
+    pub building: str = ""
+    pub postal_code: str = ""
+    pub town: str
+    /// Two letters, for example `CH`.
+    pub country: str
+}
+
+/// Money to send to somebody.
+@derive(Eq, Show)
+pub struct Transfer {
+    pub to: Party
+    /// The amount in euro cents.
+    pub cents: u64
+    /// Shown on both statements, up to 140 characters.
+    pub text: str = ""
+    /// A creditor reference that starts with `RF`, instead of `text`.
+    pub reference: str = ""
+    /// Your own number for this payment, up to 35 characters. It reaches the receiver.
+    pub id: str = ""
+}
+
+/// Transfers from one account on one day.
+pub struct TransferFile {
+    /// Must be different for every file, up to 35 characters. Banks use it to find files that were
+    /// sent twice.
+    pub id: str
+    pub created: std.time.DateTime
+    pub from: Party
+    /// When the bank should do it.
+    pub date: std.time.Date
+    /// Arrives within seconds, if both banks support it.
+    pub instant: bool = false
+    /// Show one sum on the own statement, not each payment.
+    pub batch: bool = true
+    pub transfers: Vec<Transfer>
+}
+
+/// Where a direct debit stands in the series that its mandate allows.
+@derive(Copy, Eq, Show)
+pub enum Sequence {
+    First,
+    Recurring,
+    Final,
+    /// The mandate is for this single payment.
+    OneOff,
+}
+
+/// Money to collect from somebody who has signed a mandate.
+@derive(Eq, Show)
+pub struct Debit {
+    pub from: Party
+    /// The amount in euro cents.
+    pub cents: u64
+    pub text: str = ""
+    pub id: str = ""
+    /// The number of the mandate, up to 35 characters.
+    pub mandate: str
+    /// When the mandate was signed.
+    pub signed: std.time.Date
+    pub sequence: Sequence = .Recurring
+}
+
+@derive(Copy, Eq, Show)
+pub enum Scheme {
+    /// For everybody.
+    Core,
+    /// Only between companies.
+    BusinessToBusiness,
+}
+
+/// Direct debits to one account on one day.
+pub struct DebitFile {
+    /// Must be different for every file, up to 35 characters.
+    pub id: str
+    pub created: std.time.DateTime
+    pub to: Party
+    /// Your creditor identifier, for example `DE98ZZZ09999999999`.
+    pub creditor_id: str
+    /// When the money is due.
+    pub date: std.time.Date
+    pub scheme: Scheme = .Core
+    pub batch: bool = true
+    pub debits: Vec<Debit>
+}
+
+/// Reads an amount such as `12`, `12.5`, `12.50` or `12,50` into cents. Refuses everything that
+/// could be misunderstood, such as `1.234`.
+pub fn parse_cents(text: str) -> Option<u64> {
+    let plain = std.text.replace(text.trim(), ",", ".")
+    let point = std.text.find(plain, ".") ?? plain.len()
+    let whole = plain[0..point].clone()
+    let part = if point < plain.len() { plain[point + 1..].clone() } else { "0" }
+    if whole.is_empty() || whole.len() > 9 || part.is_empty() || part.len() > 2 { return .None }
+    if !only("$whole$part", { b => is_digit(b) }) { return .None }
+    let euros: u64 = std.num.parse_u64(whole) ?? 0
+    let cents: u64 = std.num.parse_u64(part) ?? 0
+    .Some(euros * 100 + (if part.len() == 1 { cents * 10 } else { cents }))
+}
+
+/// `1234.50`
+pub fn cents_text(cents: u64) -> str { "${cents / 100}.${if cents % 100 < 10 { "0" } else { "" }}${cents % 100}" }

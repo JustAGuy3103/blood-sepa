@@ -1,0 +1,53 @@
+namespace sepa
+
+priv fn reason(iban: str) -> str { match try parse_iban(iban) { .Ok(_) => "ok", .Err(e) => e.message.clone() } }
+
+test "good IBANs" {
+    // Examples from the SWIFT IBAN registry.
+    for iban in ["DE89370400440532013000", "GB29NWBK60161331926819", "FR1420041010050500013M02606", "NO9386011117947", "MT84MALT011000012345MTLCAST001S", "CH9300762011623852957"] {
+        assert parse_iban(iban)? == iban
+    }
+    assert parse_iban(" de89 3704 0044 0532 0130 00\n")? == "DE89370400440532013000"
+    assert format_iban("DE89370400440532013000") == "DE89 3704 0044 0532 0130 00"
+}
+
+test "bad IBANs" {
+    assert reason("") == "the IBAN is missing"
+    assert reason("DE") == "the IBAN is too short"
+    assert reason("DE89-3704") == "an IBAN has only letters and digits"
+    assert reason("XX89370400440532013000") == "XX is no country with IBANs"
+    assert reason("DE8937040044053201300") == "an IBAN from DE has 22 characters, this one has 21"
+    for wrong in ["DE8A370400440532013000", "DEA9370400440532013000"] { assert std.text.contains(reason(wrong), "check digits") }
+    assert std.text.contains(reason("DEAB370400440532013000"), "check digits")
+}
+
+test "every single typing mistake and every swap of neighbours is found" {
+    let good = "DE89370400440532013000"
+    let digits = std.bytes.of_str(good)
+    let tried: u64 = 0
+    for i in 2..digits.len() {
+        for d in '0'..='9' {
+            if d.to_u8() == digits[i] { continue }
+            let bad = digits.clone()
+            bad[i] = d.to_u8()
+            assert !checks(std.text.from_utf8_lossy(bad))
+            tried += 1
+        }
+        if i > 2 && digits[i] != digits[i - 1] {
+            let bad = digits.clone()
+            bad[i] = digits[i - 1]
+            bad[i - 1] = digits[i]
+            assert !checks(std.text.from_utf8_lossy(bad))
+        }
+    }
+    assert tried == 180
+}
+
+test "BIC, creditor identifier and reference" {
+    for bic in ["COBADEFF", "COBADEFFXXX", "BE1AFRPP"] { assert is_bic(bic) }
+    for bic in ["", "COBADEF", "COBADEFFXX", "COBA1EFF", "cobadeff"] { assert !is_bic(bic) }
+    assert is_creditor_id("DE98ZZZ09999999999") && is_creditor_id("DE98ABC09999999999")
+    assert is_creditor_id("XX63ZZZ1") && is_creditor_id("XX05ZZZAAAAAAAAAAAAAAAAAAAAAAAAAAAA") && !is_creditor_id("XX50ZZZAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+    assert !is_creditor_id("DE97ZZZ09999999999") && !is_creditor_id("DE98") && !is_creditor_id("")
+    assert is_reference("RF18539007547034") && !is_reference("RF19539007547034") && !is_reference("RF") && is_reference("RF741") && is_reference("RF47AAAAAAAAAAAAAAAAAAAAA") && !is_reference("RF57AAAAAAAAAAAAAAAAAAAAAA") && !is_reference("18539007547034")
+}

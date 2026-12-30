@@ -1,0 +1,34 @@
+/// SEPA files may only contain letters without accents, digits, blanks and `/ - ? : ( ) . , ' +`.
+/// Everything else is replaced here, so that every bank in every country accepts the file.
+namespace sepa
+
+/// What each other character becomes: the replacement, then all characters it stands for.
+priv const REPLACEMENTS: [(str, str); 53] = [
+    ("ae", "äæ"), ("oe", "öøœ"), ("ue", "ü"), ("Ae", "ÄÆ"), ("Oe", "ÖØŒ"), ("Ue", "Ü"), ("ss", "ß"), ("SS", "ẞ"),
+    ("a", "àáâãåāăą"), ("A", "ÀÁÂÃÅĀĂĄ"), ("c", "çćĉċč"), ("C", "ÇĆĈĊČ"), ("d", "ďđð"), ("D", "ĎĐÐ"),
+    ("e", "èéêëēĕėęě"), ("E", "ÈÉÊËĒĔĖĘĚ"), ("g", "ĝğġģ"), ("G", "ĜĞĠĢ"), ("h", "ĥħ"), ("H", "ĤĦ"),
+    ("i", "ìíîïĩīĭįı"), ("I", "ÌÍÎÏĨĪĬĮİ"), ("j", "ĵ"), ("J", "Ĵ"), ("k", "ķ"), ("K", "Ķ"),
+    ("l", "ĺļľŀł"), ("L", "ĹĻĽĿŁ"), ("n", "ñńņňŋ"), ("N", "ÑŃŅŇŊ"), ("o", "òóôõōŏő"), ("O", "ÒÓÔÕŌŎŐ"),
+    ("r", "ŕŗř"), ("R", "ŔŖŘ"), ("s", "śŝşšș"), ("S", "ŚŜŞŠȘ"), ("t", "ţťŧț"), ("T", "ŢŤŦȚ"), ("th", "þ"), ("Th", "Þ"),
+    ("u", "ùúûũūŭůűų"), ("U", "ÙÚÛŨŪŬŮŰŲ"), ("w", "ŵ"), ("W", "Ŵ"), ("y", "ýŷÿ"), ("Y", "ÝŶŸ"), ("z", "źżž"), ("Z", "ŹŻŽ"),
+    ("EUR", "€"), ("+", "&"), ("'", "\"`´‘’‚“”„«»"), ("-", "_–—‐‑~"), (" ", "\n\r\t\u{A0}\u{202F}"),
+]
+
+/// Replaces characters that SEPA does not allow: `Jörg & Söhne` becomes `Joerg + Soehne`. What has
+/// no replacement becomes a dot. Blanks at the ends are removed and several become one.
+pub fn clean_text(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        if is_allowed(c) { out.push_char(c) } else { out.push(replacement(c)) }
+    }
+    std.text.join(std.text.split_whitespace(out), " ")
+}
+
+priv fn is_allowed(c: u32) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '/' || c == '-' || c == '?' || c == ':' || c == '(' || c == ')' || c == '.' || c == ',' || c == '\'' || c == '+'
+}
+
+priv fn replacement(c: u32) -> str {
+    for r in REPLACEMENTS { for other in r.1.chars() { if other == c { return r.0.clone() } } }
+    "."
+}

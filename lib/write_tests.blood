@@ -1,0 +1,85 @@
+namespace sepa
+
+const DE: str = "DE89370400440532013000"
+
+priv fn day(y: i32, m: std.time.Month, d: std.time.Day) -> std.time.Date { std.time.Date { year: y, month: m, day: d } }
+
+priv fn now() -> std.time.DateTime { std.time.DateTime { date: day(2026, 12, 30), time: std.time.TimeOfDay { hour: 9, minute: 5, second: 0, nano: 0 } } }
+
+priv fn party(name: str) -> Party { Party { name: name.clone(), iban: DE.clone() } }
+
+priv fn transfers(list: Vec<Transfer>) -> TransferFile { TransferFile { id: "F1", created: now(), from: party("Me"), date: day(2027, 1, 4), transfers: list.clone() } }
+
+priv fn debits(list: Vec<Debit>) -> DebitFile { DebitFile { id: "F1", created: now(), to: party("Me"), creditor_id: "DE98ZZZ09999999999", date: day(2027, 1, 4), debits: list.clone() } }
+
+priv fn problems(f: TransferFile) -> str { match try f.to_xml() { .Ok(_) => "", .Err(e) => e.to_text() } }
+
+test "text that every bank accepts" {
+    assert clean_text("Jörg & Söhne GmbH, Straße 5") == "Joerg + Soehne GmbH, Strasse 5"
+    assert clean_text("  a\n\tb  ") == "a b"
+    assert clean_text("Łódź Çelik Ørsted") == "Lodz Celik Oersted"
+    assert clean_text("50 € <b>\"x\"</b>") == "50 EUR .b.'x'./b."
+    assert clean_text("漢🙂") == ".."
+    // Everything the rules allow stays as it is.
+    let allowed = "abcxyzABCXYZ0129/-?:().,'+ z"
+    assert clean_text(allowed) == allowed
+    for c in "/-?:().,'+az09AZ".chars() { assert is_allowed(c) }
+    for c in "&_@[`{^;<=>*\"!#%~".chars() { assert !is_allowed(c) }
+}
+
+test "amounts" {
+    for a in [("12", 1200u64), ("12.5", 1250), ("12,50", 1250), (" 0.01 ", 1), ("999999999.99", 99999999999)] { assert parse_cents(a.0) == .Some(a.1) }
+    for bad in ["", ".", "1.", ".5", "1.234", "1.234,50", "-5", "+5", "1e3", "5 EUR", "1000000000", "1..2"] { assert parse_cents(bad) is .None }
+    assert cents_text(5) == "0.05" && cents_text(1250) == "12.50" && cents_text(100) == "1.00"
+}
+
+test "the highest amount" {
+    assert problems(transfers([Transfer { to: party("A"), cents: MAX_CENTS }])).is_empty()
+    assert std.text.contains(problems(transfers([Transfer { to: party("A"), cents: MAX_CENTS + 1 }])), "too high")
+}
+
+test "a transfer" {
+    let xml = transfers([Transfer { to: party("Jörg"), cents: 1250, text: "Rechnung 7", id: "7" }, Transfer { to: party("Ann"), cents: 5, reference: "RF18 5390 0754 7034" }]).to_xml()?
+    for part in [
+        "<Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:pain.001.001.09\">", "<MsgId>F1</MsgId>", "<CreDtTm>2026-12-30T09:05:00</CreDtTm>",
+        "<NbOfTxs>2</NbOfTxs>", "<CtrlSum>12.55</CtrlSum>", "<PmtInfId>F1-1</PmtInfId>", "<Dt>2027-01-04</Dt>", "<Nm>Joerg</Nm>",
+        "<InstdAmt Ccy=\"EUR\">12.50</InstdAmt>", "<Ustrd>Rechnung 7</Ustrd>", "<EndToEndId>7</EndToEndId>", "<EndToEndId>NOTPROVIDED</EndToEndId>",
+        "<Ref>RF18539007547034</Ref>",
+    ] { assert std.text.contains(xml, part) }
+    assert !std.text.contains(xml, "INST")
+    assert std.text.contains(TransferFile { instant: true, ..transfers([Transfer { to: party("A"), cents: 1 }]) }.to_xml()?, "<Cd>INST</Cd>")
+}
+
+test "debits are grouped by sequence" {
+    let base = Debit { from: party("Ann"), cents: 100, mandate: "M1", signed: day(2026, 1, 1) }
+    let xml = debits([base.clone(), Debit { sequence: .First, cents: 250, ..base.clone() }, base.clone()]).to_xml()?
+    assert std.text.split(xml, "<PmtInf>").len() == 3
+    assert std.text.contains(xml, "<PmtInfId>F1-1</PmtInfId>") && std.text.contains(xml, "<PmtInfId>F1-2</PmtInfId>")
+    assert std.text.contains(xml, "<CtrlSum>4.50</CtrlSum>") && std.text.contains(xml, "<CtrlSum>2.50</CtrlSum>") && std.text.contains(xml, "<CtrlSum>2.00</CtrlSum>")
+    assert std.text.find(xml, "FRST")? < std.text.find(xml, "RCUR")?
+    assert std.text.contains(xml, "<Id>DE98ZZZ09999999999</Id>") && std.text.contains(xml, "<Cd>CORE</Cd>")
+}
+
+test "all problems are found at once and nothing is written" {
+    assert problems(transfers([])) == "there are no payments"
+    let bad = Transfer { to: Party { name: "", iban: "DE001", bic: "X", address: .Some(Address { town: "", country: "Germany" }) }, cents: 0, text: "x", reference: "RF00123", id: "/1" }
+    assert problems(transfers([Transfer { to: party("Ann"), cents: 1 }, bad])) == "payment 2 (): the name is missing\npayment 2 (): an IBAN from DE has 22 characters, this one has 5\npayment 2 (): X is no BIC\npayment 2 (): the country of the address needs two letters\npayment 2 (): the address has no town\npayment 2 (): the amount is zero\npayment 2 (): the payment number has a slash where it is not allowed\npayment 2 (): RF00123 is no valid creditor reference\npayment 2 (): a payment has either a text or a reference"
+    let long = ""
+    for _ in 0..71 { long.push("ö") }
+    assert problems(transfers([Transfer { to: party(long), cents: 100_000_000_000, text: long.clone(), id: "ä" }])) == "payment 1 ($long): the name has 142 characters, but only 70 are allowed\npayment 1 ($long): the amount is too high\npayment 1 ($long): the text has 142 characters, but only 140 are allowed\npayment 1 ($long): the payment number contains characters that are not allowed"
+    assert std.text.contains(problems(TransferFile { id: "", from: party("ok"), ..transfers([]) }), "the file needs a number")
+}
+
+test "problems of debits" {
+    let bad = debits([Debit { from: party("Ann"), cents: 1, mandate: "", signed: day(2027, 1, 5) }])
+    bad.creditor_id = "DE00ZZZ09999999999"
+    match try bad.to_xml() {
+        .Ok(_) => fail std.NotFound {},
+        .Err(e) => { assert e.to_text() == "DE00ZZZ09999999999 is no valid creditor identifier\npayment 1 (Ann): the mandate number is missing\npayment 1 (Ann): the mandate was signed after the money is due" },
+    }
+}
+
+test "group numbers stay short enough and different" {
+    let id = "12345678901234567890123456789012345"
+    assert part_id(id, 1).len() == 35 && part_id(id, 1) != part_id(id, 2)
+}

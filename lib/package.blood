@@ -1,0 +1,7 @@
+/// Write SEPA credit transfers and direct debits, and check IBANs. Pure: no file, network or clock access.
+Package {
+    name: "sepa"
+    version: "0.1.0"
+    caps: []
+    deps: []
+}
