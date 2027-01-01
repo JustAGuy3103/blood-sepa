@@ -89,6 +89,7 @@ not been tried with a real bank yet. Start with one small payment.
 | Which characters are replaced and how | `REPLACEMENTS` in `lib/characters.blood` |
 | Countries and lengths of IBANs | `COUNTRIES` in `lib/iban.blood` |
 | Columns of the tables | `cli/table.blood` and `cli/main.blood` |
+| A new version | `version` in both `package.blood` files and in `cli/main.blood`, `--tag` in this file, and an entry in `CHANGELOG.md` |
 | Blood version | `toolchain` in `workspace.blood` |
 
 ## Tests
@@ -101,6 +102,10 @@ scripts/test-cli.py build/sepa SCHEMAS
 The script needs the Python package `lxml` and a directory with `pain.001.001.09.xsd` and
 `pain.008.001.08.xsd` from [iso20022.org](https://www.iso20022.org). It writes 80 random files, checks
 them against these schemas and compares every payment with the table.
+
+## Changes
+
+[CHANGELOG.md](CHANGELOG.md) lists what changed in each version and what does not work.
 
 ## License
 
