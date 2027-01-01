@@ -1,5 +1,5 @@
 /// `lib` is the library other projects depend on. `cli` is the command-line program on top of it.
 Workspace {
     members: ["lib", "cli"]
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
 }
